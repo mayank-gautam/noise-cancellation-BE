@@ -1,6 +1,8 @@
 import fs from "fs";
 import FormData from "form-data";
 import axios from "axios";
+import dotenv from "dotenv";
+dotenv.config();
 export class ElevenLabsAudioCleaner {
   constructor() {
     this.apiKey = process.env.ELEVENLABS_API_KEY;
