@@ -10,42 +10,46 @@ const audioBuffers = new Map();
 export async function handleAudioStream(ws, message) {
   try {
     const data = JSON.parse(message.toString());
+
     if (data.action === "stop") {
       const filename = data.filename || `audio_${Date.now()}.wav`;
       const chunks = audioBuffers.get(ws) || [];
 
-      if (chunks.length === 0) {
+      if (!chunks.length) {
         ws.send(
           JSON.stringify({ status: "error", error: "No audio recorded." })
         );
         return;
       }
 
-      await fs.promises.mkdir("uploads", { recursive: true });
-
+      await fs.promises.mkdir("temp", { recursive: true });
       const inputPath = path.join("temp", filename);
-      const outputPath = path.join("uploads", `cleaned_${filename}`);
-
       const finalBuffer = Buffer.concat(
         chunks.map((c) => Buffer.from(c, "base64"))
       );
-      await fs.promises.mkdir("temp", { recursive: true });
       await fs.promises.writeFile(inputPath, finalBuffer);
 
       let finalPath = inputPath;
+
       if (data.filter) {
-        logger.info("🎛️ Noise removal enabled. Cleaning audio...");
-        const result = await cleaner.cleanAudio(inputPath, outputPath);
-        finalPath = result.outputPath;
-      } else {
-        logger.info("🚫 Filter disabled. Storing raw audio...");
+        const cleanedFileName = `cleaned_${filename}`;
+        const cleanedFilePath = path.join("stored", cleanedFileName);
+        await fs.promises.mkdir("stored", { recursive: true });
+
+        try {
+          const result = await cleaner.cleanAudio(inputPath, cleanedFilePath);
+          finalPath = result.outputPath;
+          if (fs.existsSync(inputPath)) await fs.promises.unlink(inputPath);
+        } catch (err) {
+          logger.error(`ElevenLabs cleaning error: ${err.message}`);
+          finalPath = inputPath;
+        }
       }
 
       await storeAudio(finalPath);
 
-      if (fs.existsSync(inputPath)) {
+      if (fs.existsSync(inputPath) && finalPath !== inputPath) {
         await fs.promises.unlink(inputPath);
-        logger.info(`🗑️ Temp file deleted: ${inputPath}`);
       }
 
       audioBuffers.delete(ws);
@@ -61,7 +65,6 @@ export async function handleAudioStream(ws, message) {
           })
         );
       }
-
       return;
     }
 
