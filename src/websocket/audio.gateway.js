@@ -2,32 +2,37 @@ import fs from "fs";
 import path from "path";
 import { storeAudio } from "../services/storageService.js";
 import { ElevenLabsAudioCleaner } from "../services/ElevenLabsAudioCleaner.js";
-import logger from "../utils/logger.js";
+import { info, error } from "../utils/logger.js";
 
 const cleaner = new ElevenLabsAudioCleaner();
 const audioBuffers = new Map();
 
-export async function handleAudioStream(ws, message) {
+export async function handleAudioStream(ws, message, callId = null) {
   try {
     const data = JSON.parse(message.toString());
+    callId = callId || `call_${Date.now()}`;
+
+    info(callId, "Received message", { action: data.action });
 
     if (data.action === "stop") {
       const filename = data.filename || `audio_${Date.now()}.wav`;
       const chunks = audioBuffers.get(ws) || [];
 
       if (!chunks.length) {
-        ws.send(
-          JSON.stringify({ status: "error", error: "No audio recorded." })
-        );
+        error(callId, "No audio recorded", { reason: "No chunks received" });
+        ws.send(JSON.stringify({ status: "error", error: "No audio recorded." }));
         return;
       }
 
       await fs.promises.mkdir("temp", { recursive: true });
       const inputPath = path.join("temp", filename);
+
       const finalBuffer = Buffer.concat(
         chunks.map((c) => Buffer.from(c, "base64"))
       );
       await fs.promises.writeFile(inputPath, finalBuffer);
+
+      info(callId, "Raw audio written to temp", { inputPath, size: finalBuffer.length });
 
       let finalPath = inputPath;
 
@@ -37,19 +42,27 @@ export async function handleAudioStream(ws, message) {
         await fs.promises.mkdir("stored", { recursive: true });
 
         try {
-          const result = await cleaner.cleanAudio(inputPath, cleanedFilePath);
+          info(callId, "Noise removal started", { outputPath: cleanedFilePath });
+          const result = await cleaner.cleanAudio(inputPath, cleanedFilePath, callId);
           finalPath = result.outputPath;
-          if (fs.existsSync(inputPath)) await fs.promises.unlink(inputPath);
+
+          info(callId, "Noise removal completed", { finalPath });
+          if (fs.existsSync(inputPath)) {
+            await fs.promises.unlink(inputPath);
+            info(callId, "Deleted original temp file after cleaning", { inputPath });
+          }
         } catch (err) {
-          logger.error(`ElevenLabs cleaning error: ${err.message}`);
-          finalPath = inputPath;
+          error(callId, "ElevenLabs cleaning error", { error: err.message });
+          finalPath = inputPath; // fallback to raw
         }
       }
 
-      await storeAudio(finalPath);
+      await storeAudio(finalPath, callId);
+      info(callId, "Audio stored successfully", { storedPath: finalPath });
 
       if (fs.existsSync(inputPath) && finalPath !== inputPath) {
         await fs.promises.unlink(inputPath);
+        info(callId, "Temp file deleted", { inputPath });
       }
 
       audioBuffers.delete(ws);
@@ -65,16 +78,24 @@ export async function handleAudioStream(ws, message) {
           })
         );
       }
+
       return;
     }
 
+    // Handle live chunks
     const { chunk } = data;
     if (!chunk) return;
 
     if (!audioBuffers.has(ws)) audioBuffers.set(ws, []);
     audioBuffers.get(ws).push(chunk);
+
+    info(callId, "Chunk received", { chunkLength: chunk.length });
   } catch (err) {
-    logger.error(`Error in handleAudioStream: ${err.stack || err}`);
+    error(callId || "unknown_call", "Error in handleAudioStream", {
+      error: err.message,
+      stack: err.stack,
+    });
+
     if (ws.readyState === ws.OPEN) {
       ws.send(JSON.stringify({ status: "error", error: err.message || err }));
     }
